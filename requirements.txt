@@ -1,0 +1,5 @@
+requests>=2.31
+# Only needed for --feed binance (live liquidation stream)
+websocket-client>=1.7
+# Tests
+pytest>=8

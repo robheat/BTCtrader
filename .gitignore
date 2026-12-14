@@ -1,0 +1,17 @@
+# Secrets: never commit keys
+.env
+*.env
+config.toml
+secrets*
+
+# Run output
+logs/
+*.jsonl
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/

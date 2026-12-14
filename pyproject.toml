@@ -1,0 +1,16 @@
+[project]
+name = "btctrader"
+version = "0.1.0"
+description = "Bitcoin-only calm/hunt trading terminal. Paper trading only."
+requires-python = ">=3.11"
+dependencies = ["requests>=2.31"]
+
+[project.optional-dependencies]
+binance = ["websocket-client>=1.7"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+btctrader = "btctrader.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

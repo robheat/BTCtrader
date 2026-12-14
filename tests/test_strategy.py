@@ -1,0 +1,88 @@
+from btctrader.broker import PaperBroker
+from btctrader.config import Settings
+from btctrader.models import Mode, Side
+from btctrader.strategy import CalmHuntStrategy
+
+from helpers import candle, flat_range
+
+
+def setup(has_liq=True, **kw):
+    s = Settings(starting_balance=100.0, taker_fee_pct=0.0, slippage_pct=0.0, **kw)
+    b = PaperBroker(s)
+    return s, b, CalmHuntStrategy(s, b, has_liquidations=has_liq)
+
+
+def warm(strat, n=60):
+    for c in flat_range(n):
+        strat.on_candle(c)
+    return n
+
+
+def test_calm_scalps_long_near_range_low():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 47_830, high=47_850, low=47_815))
+    assert b.position is not None
+    assert b.position.side is Side.LONG and b.position.mode is Mode.CALM
+    assert b.position.stop < st.range.low  # every entry has a stop
+
+
+def test_break_without_liquidations_stays_calm():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 47_600, open_=47_900, high=47_910, low=47_590, long_liq=50_000))
+    assert st.mode is Mode.CALM
+
+
+def test_liquidations_without_break_stays_calm():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 48_040, high=48_060, low=48_020, long_liq=20_000_000))
+    assert st.mode is Mode.CALM
+
+
+def test_breakdown_with_long_liquidations_hunts_short():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 47_600, open_=47_900, high=47_910, low=47_590, long_liq=10_000_000))
+    assert st.mode is Mode.HUNT and st.hunt_dir is Side.SHORT
+    assert b.position.side is Side.SHORT and b.position.mode is Mode.HUNT
+
+
+def test_breakdown_needs_longs_liquidated_not_shorts():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 47_600, open_=47_900, high=47_910, low=47_590, short_liq=10_000_000))
+    assert st.mode is Mode.CALM
+
+
+def test_flips_when_move_runs_out():
+    s, b, st = setup(exhaust_bars=3, flip_retrace_pct=0.2)
+    i = warm(st)
+    st.on_candle(candle(i, 47_600, open_=47_900, high=47_910, low=47_590, long_liq=10_000_000))
+    i += 1
+    # keep dropping to a bottom at 47,300
+    for p in (47_500, 47_400, 47_310):
+        st.on_candle(candle(i, p, long_liq=5_000_000)); i += 1
+    # stall above the bottom, then bounce
+    for p in (47_330, 47_340, 47_350, 47_420):
+        st.on_candle(candle(i, p, low=p - 5, high=p + 5)); i += 1
+    assert st.hunt_dir is Side.LONG
+    assert b.position.side is Side.LONG
+    assert b.position.stop < 47_305  # stop just past the bottom
+    assert any("FLIP SHORT -> LONG" in e.text for e in b.events)
+    assert b.stats.trades[-1].side is Side.SHORT and b.stats.trades[-1].pnl > 0
+
+
+def test_volume_spike_stands_in_without_liquidation_data():
+    s, b, st = setup(has_liq=False)
+    i = warm(st)
+    st.on_candle(candle(i, 48_400, open_=48_000, high=48_410, low=47_990, vol=1_000))
+    assert st.mode is Mode.HUNT and st.hunt_dir is Side.LONG
+
+
+def test_no_trades_while_warming_up():
+    s, b, st = setup()
+    for c in flat_range(30):
+        st.on_candle(c)
+    assert st.warming_up and b.is_flat

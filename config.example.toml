@@ -1,0 +1,43 @@
+# Copy to config.toml (which git ignores) and change what you like.
+# Every setting is optional; anything left out uses the default shown here.
+# Percentages are in percent: 0.15 means 0.15%.
+
+# --- account (paper) ---
+starting_balance = 101.0
+leverage = 5.0
+margin_fraction = 0.5  # share of equity used as margin per trade
+taker_fee_pct = 0.05  # per side, in percent
+slippage_pct = 0.01  # per fill, in percent
+maintenance_margin_pct = 0.5  # used to estimate the liquidation price
+
+# --- range / key levels ---
+range_lookback = 60  # candles used to define "the current range"
+round_level_step = 500.0  # round-number levels, e.g. 47,500 / 48,000
+break_buffer_pct = 0.03  # how far past a level counts as a break
+
+# --- calm mode: small scalps inside the range ---
+calm_entry_zone = 0.25  # buy in bottom 25% of range, sell in top 25%
+calm_tp_pct = 0.15
+calm_stop_buffer_pct = 0.08  # stop sits this far outside the range edge
+min_range_pct = 0.15  # range narrower than this: don't scalp
+max_range_pct = 1.5  # range wider than this isn't "calm"
+calm_pause_after_stop = 10  # candles to sit out after a stop-out
+
+# --- the trigger: level break + liquidations ---
+liq_window = 3  # candles of liquidations summed for the trigger
+liq_min_usd = 2000000.0  # absolute floor for a "spike"
+liq_spike_mult = 4.0  # or this many times the recent average
+# When the feed has no liquidation data (CSV without it, Hyperliquid),
+# a volume spike stands in for it.
+volume_spike_mult = 3.0
+
+# --- hunt mode: trade with the move, flip when it runs out ---
+hunt_stop_pct = 0.35
+hunt_trail_pct = 0.30
+exhaust_bars = 4  # candles without a new extreme
+flip_retrace_pct = 0.20  # pullback from the extreme that confirms it
+flip_stop_buffer_pct = 0.05  # flip trade's stop sits just past the extreme
+calm_cooldown_bars = 30  # quiet candles before going back to calm
+
+# --- running ---
+log_dir = "logs"
