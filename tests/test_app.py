@@ -7,7 +7,7 @@ from btctrader.models import Mode
 
 
 def test_sim_day_runs_both_modes_and_flips():
-    b = run(SimFeed(seed=7), Settings(), quiet=True, journal=False)
+    b = run(SimFeed(seed=7, liquidations=True), Settings(), quiet=True, journal=False)
     texts = [e.text for e in b.events]
     assert any("CALM -> HUNT" in t for t in texts)
     assert any(t.startswith("FLIP") for t in texts)
@@ -57,8 +57,31 @@ def test_config_file_and_unknown_keys(tmp_path):
 
 def test_high_leverage_warns():
     assert Settings(leverage=5).validate() == []
-    warnings = Settings(leverage=125).validate()
+    s = load_settings(None, exchange="binance", leverage=125)
+    s.hunt_stop_pct = 0.5
+    warnings = s.validate()
     assert any("0.80%" in w for w in warnings)
     assert any("liquidated before the stop" in w for w in warnings)
     with pytest.raises(ValueError):
-        Settings(leverage=500).validate()
+        load_settings(None, exchange="binance", leverage=500).validate()
+
+
+def test_hyperliquid_is_the_default_profile():
+    s = load_settings(None, exchange="hyperliquid")
+    assert s == Settings()
+    assert (s.taker_fee_pct, s.maintenance_margin_pct, s.max_leverage) == (0.045, 1.25, 40.0)
+    with pytest.raises(ValueError, match="40"):
+        load_settings(None, exchange="hyperliquid", leverage=50).validate()
+    b = load_settings(None, exchange="binance")
+    assert (b.taker_fee_pct, b.max_leverage) == (0.05, 125.0)
+
+
+def test_config_file_beats_exchange_profile(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text("taker_fee_pct = 0.02\n")
+    assert load_settings(p, exchange="binance").taker_fee_pct == 0.02
+
+
+def test_sim_without_liquidations_uses_volume_trigger():
+    b = run(SimFeed(seed=7, liquidations=False), Settings(), quiet=True, journal=False)
+    assert any("with volume spike" in e.text for e in b.events)

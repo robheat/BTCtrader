@@ -23,5 +23,8 @@ class Feed:
     def candles(self) -> Iterator[Candle | None]:
         raise NotImplementedError
 
+    def status(self) -> str:
+        return ""
+
     def close(self) -> None:
         pass

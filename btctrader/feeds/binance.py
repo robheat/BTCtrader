@@ -66,6 +66,9 @@ class BinanceFeed(PollingFeed):
         )
         t.start()
 
+    def startup_hint(self) -> str:
+        return "\nBinance blocks some regions, including the US. Try --feed hyperliquid."
+
     def fetch_closed(self, limit: int) -> list[Candle]:
         r = self.session.get(
             f"{REST}/fapi/v1/klines",

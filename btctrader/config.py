@@ -13,7 +13,17 @@ from pathlib import Path
 # Above this the app still runs, but prints a loud warning. The tweet ran 50-125x;
 # at 125x a 0.8% move against you wipes the margin.
 LEVERAGE_WARN_ABOVE = 10
-LEVERAGE_HARD_CAP = 125
+
+# Exchange numbers the paper account copies. Hyperliquid is the default.
+# Hyperliquid (docs, Dec 2026): base-tier taker fee 0.045%; BTC max leverage 40x
+# up to 150M notional; maintenance margin is half the initial margin at max
+# leverage, so 1.25% for BTC.
+# Binance USD-M BTCUSDT: base taker fee 0.05%, max 125x, first-tier
+# maintenance margin 0.4%.
+EXCHANGE_PROFILES = {
+    "hyperliquid": {"taker_fee_pct": 0.045, "maintenance_margin_pct": 1.25, "max_leverage": 40.0},
+    "binance": {"taker_fee_pct": 0.05, "maintenance_margin_pct": 0.4, "max_leverage": 125.0},
+}
 
 
 @dataclass
@@ -22,9 +32,13 @@ class Settings:
     starting_balance: float = 101.0
     leverage: float = 5.0
     margin_fraction: float = 0.5  # share of equity used as margin per trade
-    taker_fee_pct: float = 0.05  # per side, in percent
+    # Fee, maintenance margin and max leverage default to Hyperliquid's for BTC.
+    # Using --feed binance switches them to Binance's unless you set them in
+    # config.toml, which is why they're commented out in config.example.toml.
+    taker_fee_pct: float = 0.045  # per side, in percent
     slippage_pct: float = 0.01  # per fill, in percent
-    maintenance_margin_pct: float = 0.5  # used to estimate the liquidation price
+    maintenance_margin_pct: float = 1.25  # used to work out the liquidation price
+    max_leverage: float = 40.0  # the exchange's limit for BTC
 
     # --- range / key levels ---
     range_lookback: int = 60  # candles used to define "the current range"
@@ -43,9 +57,15 @@ class Settings:
     liq_window: int = 3  # candles of liquidations summed for the trigger
     liq_min_usd: float = 2_000_000.0  # absolute floor for a "spike"
     liq_spike_mult: float = 4.0  # or this many times the recent average
-    # When the feed has no liquidation data (CSV without it, Hyperliquid),
-    # a volume spike stands in for it.
+    # Hyperliquid has no public liquidation feed (nor do CSVs without the
+    # columns), so a volume spike stands in: a candle's volume at least this many
+    # times the typical (median) candle volume over range_lookback.
     volume_spike_mult: float = 3.0
+    # Optional extra check on Hyperliquid: liquidations close positions, so open
+    # interest falls. If set above 0, a volume spike only counts when open
+    # interest also fell by at least this much (percent) during the candle.
+    # 0 = off. Leave off until you've watched a few real breakouts.
+    oi_drop_pct: float = 0.0
 
     # --- hunt mode: trade with the move, flip when it runs out ---
     hunt_stop_pct: float = 0.35
@@ -60,8 +80,11 @@ class Settings:
 
     def validate(self) -> list[str]:
         """Return warnings; raise on settings that make no sense."""
-        if not 1 <= self.leverage <= LEVERAGE_HARD_CAP:
-            raise ValueError(f"leverage must be between 1 and {LEVERAGE_HARD_CAP}")
+        if not 1 <= self.leverage <= self.max_leverage:
+            raise ValueError(
+                f"leverage must be between 1 and {self.max_leverage:g} "
+                f"(the exchange's limit for BTC)"
+            )
         if not 0 < self.margin_fraction <= 1:
             raise ValueError("margin_fraction must be in (0, 1]")
         if self.range_lookback < 10:
@@ -83,8 +106,12 @@ class Settings:
         return warnings
 
 
-def load_settings(path: str | Path | None = None, **overrides) -> Settings:
+def load_settings(path: str | Path | None = None, exchange: str | None = None,
+                  **overrides) -> Settings:
+    """Defaults, then the exchange profile, then config.toml, then CLI flags."""
     s = Settings()
+    for k, v in EXCHANGE_PROFILES.get(exchange or "", {}).items():
+        setattr(s, k, v)
     if path:
         p = Path(path)
         if p.exists():

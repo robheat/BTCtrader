@@ -7,7 +7,7 @@ from .sim import SimFeed
 
 def make_feed(name: str, **kw) -> Feed:
     if name == "sim":
-        return SimFeed(seed=kw.get("seed", 7))
+        return SimFeed(seed=kw.get("seed", 7), liquidations=kw.get("sim_liquidations", False))
     if name == "csv":
         return CsvFeed(kw["path"])
     if name == "binance":

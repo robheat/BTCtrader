@@ -40,11 +40,18 @@ def run(feed: Feed, settings: Settings, *, watch: bool = False, quiet: bool = Fa
     show_live = feed.live or watch
     seen_events = seen_trades = 0
     last_price = None
+    checked_leverage = False
     try:
         for c in feed.candles():
             if c is not None:
                 strategy.on_candle(c)
                 last_price = c.close
+            limit = getattr(feed, "max_leverage", None)
+            if limit and not checked_leverage:
+                checked_leverage = True
+                if settings.leverage > limit:
+                    broker._log(c.ts if c else 0, f"WARNING: {feed.name} allows at most {limit:g}x on BTC; "
+                                f"you set {settings.leverage:g}x. Paper results won't match what's possible there.")
             price = feed.last_price or last_price
             new_events = broker.events[seen_events:]
             new_trades = broker.stats.trades[seen_trades:]
@@ -55,7 +62,7 @@ def run(feed: Feed, settings: Settings, *, watch: bool = False, quiet: bool = Fa
                 for t in new_trades:
                     jr.write("trade", {**asdict(t), "side": t.side.value, "mode": t.mode.value})
             if show_live:
-                render(strategy, broker, feed.name, price, getattr(feed, "error", ""))
+                render(strategy, broker, feed.name, price, getattr(feed, "error", ""), feed.status())
                 if delay:
                     time.sleep(delay)
             elif not quiet:

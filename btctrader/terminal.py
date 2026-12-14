@@ -42,7 +42,7 @@ def summary_lines(broker: PaperBroker, price: float | None) -> list[str]:
 
 
 def render(strategy: CalmHuntStrategy, broker: PaperBroker, feed_name: str, price: float | None,
-           error: str = "") -> None:
+           error: str = "", status: str = "") -> None:
     out = ["\033[2J\033[H"]  # clear screen, cursor home
     mode = strategy.mode
     mcol = YELLOW if mode is Mode.HUNT else CYAN
@@ -50,6 +50,10 @@ def render(strategy: CalmHuntStrategy, broker: PaperBroker, feed_name: str, pric
     out.append("")
     px = f"${price:,.1f}" if price else "…"
     out.append(f"BTC {BOLD}{px}{RESET}    mode {mcol}{BOLD}{mode.value}{RESET}")
+    if status:
+        out.append(f"{DIM}{status}{RESET}")
+    if not strategy.has_liq:
+        out.append(f"{DIM}trigger: level break + volume spike (no liquidation data on this feed){RESET}")
     if strategy.warming_up:
         out.append(f"{DIM}warming up: {len(strategy.history)}/{strategy.s.range_lookback} candles{RESET}")
     elif strategy.range:

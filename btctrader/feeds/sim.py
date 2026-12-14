@@ -73,11 +73,16 @@ def generate(seed: int = 7) -> list[Candle]:
 class SimFeed(Feed):
     name = "sim"
 
-    def __init__(self, seed: int = 7):
+    def __init__(self, seed: int = 7, liquidations: bool = False):
+        """liquidations=False mimics Hyperliquid: no liquidation data, so the
+        strategy triggers on volume spikes instead."""
         super().__init__()
         self.seed = seed
+        self.has_liquidations = liquidations
 
     def candles(self) -> Iterator[Candle]:
         for c in generate(self.seed):
+            if not self.has_liquidations:
+                c = Candle(c.ts, c.open, c.high, c.low, c.close, c.volume)
             self.last_price = c.close
             yield c

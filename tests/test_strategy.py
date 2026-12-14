@@ -86,3 +86,32 @@ def test_no_trades_while_warming_up():
     for c in flat_range(30):
         st.on_candle(c)
     assert st.warming_up and b.is_flat
+
+
+def test_volume_trigger_uses_typical_volume_not_average():
+    # One huge candle in the history shouldn't raise the bar for the next spike.
+    s, b, st = setup(has_liq=False)
+    i = warm(st)
+    st.history[-30] = candle(0, 47_950, vol=50_000)
+    st.on_candle(candle(i, 48_400, open_=48_000, high=48_410, low=47_990, vol=400))
+    assert st.mode is Mode.HUNT
+
+
+def test_open_interest_check_when_enabled():
+    from dataclasses import replace
+    brk = dict(open_=48_000, high=48_410, low=47_990, vol=1_000)
+    # OI rose: not liquidations, so no trigger
+    s, b, st = setup(has_liq=False, oi_drop_pct=0.1)
+    i = warm(st)
+    st.on_candle(replace(candle(i, 48_400, **brk), oi_change_pct=0.3))
+    assert st.mode is Mode.CALM
+    # OI fell: positions closed out, trigger
+    s, b, st = setup(has_liq=False, oi_drop_pct=0.1)
+    i = warm(st)
+    st.on_candle(replace(candle(i, 48_400, **brk), oi_change_pct=-0.4))
+    assert st.mode is Mode.HUNT
+    # OI unknown (warm-up candles): volume alone decides
+    s, b, st = setup(has_liq=False, oi_drop_pct=0.1)
+    i = warm(st)
+    st.on_candle(candle(i, 48_400, **brk))
+    assert st.mode is Mode.HUNT

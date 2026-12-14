@@ -6,9 +6,13 @@
 starting_balance = 101.0
 leverage = 5.0
 margin_fraction = 0.5  # share of equity used as margin per trade
-taker_fee_pct = 0.05  # per side, in percent
+# Fee, maintenance margin and max leverage default to Hyperliquid's for BTC.
+# Using --feed binance switches them to Binance's unless you set them in
+# config.toml, which is why they're commented out in config.example.toml.
+# taker_fee_pct = 0.045  # per side, in percent
 slippage_pct = 0.01  # per fill, in percent
-maintenance_margin_pct = 0.5  # used to estimate the liquidation price
+# maintenance_margin_pct = 1.25  # used to work out the liquidation price
+# max_leverage = 40.0  # the exchange's limit for BTC
 
 # --- range / key levels ---
 range_lookback = 60  # candles used to define "the current range"
@@ -27,9 +31,15 @@ calm_pause_after_stop = 10  # candles to sit out after a stop-out
 liq_window = 3  # candles of liquidations summed for the trigger
 liq_min_usd = 2000000.0  # absolute floor for a "spike"
 liq_spike_mult = 4.0  # or this many times the recent average
-# When the feed has no liquidation data (CSV without it, Hyperliquid),
-# a volume spike stands in for it.
+# Hyperliquid has no public liquidation feed (nor do CSVs without the
+# columns), so a volume spike stands in: a candle's volume at least this many
+# times the typical (median) candle volume over range_lookback.
 volume_spike_mult = 3.0
+# Optional extra check on Hyperliquid: liquidations close positions, so open
+# interest falls. If set above 0, a volume spike only counts when open
+# interest also fell by at least this much (percent) during the candle.
+# 0 = off. Leave off until you've watched a few real breakouts.
+oi_drop_pct = 0.0
 
 # --- hunt mode: trade with the move, flip when it runs out ---
 hunt_stop_pct = 0.35

@@ -8,6 +8,17 @@ from collections.abc import Iterator
 from ..models import Candle
 from .base import Feed
 
+MAX_BACKOFF_SECONDS = 60
+STALE_AFTER_SECONDS = 180  # warn if no new candle for this long
+
+
+class FeedUnavailable(Exception):
+    """The exchange couldn't be reached or sent something unusable."""
+
+    def __init__(self, message: str, retry: bool = False):
+        super().__init__(message)
+        self.retry = retry
+
 
 class PollingFeed(Feed):
     live = True
@@ -30,35 +41,50 @@ class PollingFeed(Feed):
     def attach_liquidations(self, c: Candle) -> Candle:
         return c
 
+    def startup_hint(self) -> str:
+        return ""
+
     def candles(self) -> Iterator[Candle | None]:
-        last_ts = 0
         try:
+            self.last_price = self.fetch_price()
             warm = self.fetch_closed(self.warmup)
         except Exception as e:
-            hint = (
-                "\nBinance blocks some regions, including the US. Try --feed hyperliquid."
-                if self.name == "binance" else ""
-            )
-            raise SystemExit(f"Couldn't get BTC candles from {self.name}: {e}{hint}") from e
+            hint = self.startup_hint()
+            raise SystemExit(
+                f"Couldn't start the {self.name} feed: {e}.\n"
+                "Check your internet connection and try again. "
+                f"`python -m btctrader --check` tests the connection on its own.{hint}"
+            ) from e
+        if not warm:
+            raise SystemExit(f"{self.name} returned no candles. Try again in a minute.")
+
+        last_ts = 0
         for c in warm:
             last_ts = c.ts
-            self.last_price = c.close
             yield c
+        failures = 0
         while self._running:
-            time.sleep(self.poll_seconds)
+            # Back off after errors: 5s, 10s, 20s ... up to a minute.
+            wait = min(self.poll_seconds * (2 ** failures), MAX_BACKOFF_SECONDS)
+            time.sleep(wait)
             try:
                 price = self.fetch_price()
-                if price:
-                    self.last_price = price
                 fresh = [c for c in self.fetch_closed(5) if c.ts > last_ts]
             except Exception as e:  # network blips shouldn't kill the run
-                self.error = str(e)
+                failures += 1
+                self.error = f"{e} (retrying, attempt {failures})"
                 yield None
                 continue
-            self.error = ""
+            failures = 0
+            if price:
+                self.last_price = price
             for c in fresh:
                 last_ts = c.ts
                 yield self.attach_liquidations(c)
+            age = time.time() - (last_ts / 1000 + 60)
+            self.error = (
+                f"no new candle for {age / 60:.0f} minutes" if age > STALE_AFTER_SECONDS else ""
+            )
             yield None
 
     def close(self) -> None:

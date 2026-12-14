@@ -5,9 +5,9 @@ scalps inside the range) and **hunt** (trade the breakout once liquidations
 start, flip when the move runs out). It's built from the five-step strategy in
 [this post](https://x.com/0xboan/status/2132177631508402240).
 
-**Paper trading only.** There's no code in this repo that places a real order,
-and none of the feeds needs an API key. Going live would be a separate,
-deliberate piece of work.
+**Paper trading only.** It reads live prices from Hyperliquid but never places
+an order, and nothing here needs an API key or wallet. Going live would be a
+separate, deliberate piece of work.
 
 ## The strategy
 
@@ -35,32 +35,49 @@ Needs Python 3.11+.
 ```bash
 pip install -r requirements.txt
 
-# A made-up day shaped like the post. No internet needed.
+# Check the connection to Hyperliquid (prints the BTC price and recent candles)
+python -m btctrader --check
+
+# Live Hyperliquid BTC prices, paper trades. This is the default.
 python -m btctrader
 
-# Same, but watch it in the terminal view, one candle every 0.05 s
-python -m btctrader --watch --delay 0.05
-
-# Live BTC prices, paper trades (works from the US)
-python -m btctrader --feed hyperliquid
-
-# Live prices plus the real liquidation stream (Binance blocks US IPs)
-python -m btctrader --feed binance
+# A made-up day shaped like the post, no internet needed, in the terminal view
+python -m btctrader --feed sim --watch --delay 0.05
 
 # Backtest your own 1-minute candles
 python -m btctrader --feed csv --csv my_candles.csv
 ```
 
-Useful flags: `--balance 101`, `--leverage 5`, `--quiet` (summary only),
-`--no-journal`. Every trade and event is written to `logs/<feed>-<time>.jsonl`.
+Useful flags: `--balance 101`, `--leverage 5`, `--poll 5` (seconds between
+live updates), `--quiet` (summary only), `--no-journal`. Every trade and event
+is written to `logs/<feed>-<time>.jsonl`.
+
+## Hyperliquid
+
+Hyperliquid is the default feed and the default exchange numbers:
+
+- **Data:** BTC perp candles, mark price and open interest from Hyperliquid's
+  public info API. No wallet, no keys.
+- **Fees:** 0.045% per side (Hyperliquid's base-tier taker fee).
+- **Leverage:** 5x by default, capped at 40x, BTC's maximum on Hyperliquid.
+- **Liquidation price:** uses Hyperliquid's 1.25% maintenance margin for BTC.
+- **Trigger:** Hyperliquid has no public liquidation feed, so a candle with
+  3x the typical volume stands in for the liquidation spike, together with
+  the level break. The terminal shows open interest. If you set
+  `oi_drop_pct`, the volume spike only counts when open interest also fell,
+  which is what liquidations do. It's off by default until it's been
+  watched on some real breakouts.
+- **Connection problems:** the app retries with growing waits (5s up to a
+  minute), shows the error on screen, and warns if no new candle has arrived
+  for three minutes. `--check` tests the connection on its own.
 
 ## Feeds
 
 | Feed | Prices | Liquidations | Notes |
 | --- | --- | --- | --- |
-| `sim` | synthetic | synthetic | A made-up day for trying it out. Its results mean nothing about real performance: the day was shaped to look like the post. |
-| `hyperliquid` | live, public | none | Uses a volume spike in place of the liquidation spike. |
-| `binance` | live, public | live, public | The trigger as described. Binance's stream undercounts big cascades, which is fine for spotting a spike. Blocked in the US. |
+| `hyperliquid` | live, public | none (volume spike instead) | Default. Works from the US. |
+| `sim` | synthetic | none unless `--sim-liquidations` | A made-up day for trying it out. Its results mean nothing about real performance: the day was shaped to look like the post. |
+| `binance` | live, public | live, public | The trigger as described. Blocked in the US. Uses Binance's fees and 125x limit. Needs `websocket-client`. |
 | `csv` | your file | if your file has them | Columns: `timestamp, open, high, low, close`, optional `volume, long_liq_usd, short_liq_usd`. |
 
 ## Settings
@@ -68,10 +85,10 @@ Useful flags: `--balance 101`, `--leverage 5`, `--quiet` (summary only),
 Copy `config.example.toml` to `config.toml` (git ignores it) and change what
 you like. Every setting is explained in that file.
 
-**Leverage defaults to 5x.** The post ran 50x to 125x. At 125x a 0.8% move
-against you is the whole margin, and the default hunt stop (0.35%) sits past the
-liquidation price, so you'd be liquidated before the stop fires. The app warns
-when leverage is above 10x or when a stop is past the liquidation distance.
+**Leverage defaults to 5x.** The post ran 50x to 125x; Hyperliquid allows 40x
+on BTC. At 40x a 2.5% move against you is the whole margin, and liquidation
+comes sooner than that because of the maintenance margin. The app warns when
+leverage is above 10x or when a stop sits past the liquidation price.
 
 ## Secrets
 
@@ -93,6 +110,6 @@ btctrader/
   config.py     settings and their defaults
   engine.py     feed -> strategy -> broker loop, journal
   terminal.py   terminal view
-  feeds/        sim, csv, hyperliquid, binance (all read-only)
+  feeds/        hyperliquid (default), sim, csv, binance (all read-only)
 tests/
 ```

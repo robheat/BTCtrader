@@ -123,9 +123,7 @@ class CalmHuntStrategy:
         side=None asks about either.
         """
         if not self.has_liq:
-            hist = list(self.history)[-self.s.range_lookback :]
-            avg_vol = sum(x.volume for x in hist) / len(hist) if hist else 0
-            return avg_vol > 0 and c.volume >= self.s.volume_spike_mult * avg_vol
+            return self._volume_spike(c)
 
         n = self.s.liq_window
         window = list(self.history)[-(n - 1) :] + [c] if n > 1 else [c]
@@ -137,6 +135,21 @@ class CalmHuntStrategy:
             total = sum(x.long_liq_usd + x.short_liq_usd for x in window)
         threshold = max(self.s.liq_min_usd, self.s.liq_spike_mult * self._liq_baseline() * n)
         return total >= threshold
+
+    def _volume_spike(self, c: Candle) -> bool:
+        """Stand-in for a liquidation spike when the feed has no liquidation data.
+
+        A candle with volume_spike_mult times the typical (median) volume. If
+        oi_drop_pct is set and the feed reports open interest, open interest
+        must also have fallen by that much: liquidations close positions.
+        """
+        vols = sorted(x.volume for x in list(self.history)[-self.s.range_lookback :])
+        typical = vols[len(vols) // 2] if vols else 0.0
+        if typical <= 0 or c.volume < self.s.volume_spike_mult * typical:
+            return False
+        if self.s.oi_drop_pct > 0 and c.oi_change_pct is not None:
+            return c.oi_change_pct <= -self.s.oi_drop_pct
+        return True
 
     def _trigger(self, c: Candle, prev_close: float) -> Side | None:
         side = self._broke(c, prev_close)
@@ -259,4 +272,5 @@ class CalmHuntStrategy:
                 self.mode = Mode.CALM
                 self.hunt_dir = None
                 self.extreme = None
-                self.broker._log(c.ts, "HUNT -> CALM: liquidations quiet, price back in a range")
+                quiet = "liquidations" if self.has_liq else "volume"
+                self.broker._log(c.ts, f"HUNT -> CALM: {quiet} quiet, price back in a range")

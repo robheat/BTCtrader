@@ -39,6 +39,9 @@ class Candle:
     # short_liq_usd = short positions force-closed (forced buying, pushes price up)
     long_liq_usd: float = 0.0
     short_liq_usd: float = 0.0
+    # Change in open interest over this candle, in percent (Hyperliquid live
+    # feed only; None when unknown).
+    oi_change_pct: float | None = None
 
 
 @dataclass
