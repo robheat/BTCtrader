@@ -28,6 +28,20 @@ separate, deliberate piece of work.
 Every entry has a stop. HUNT goes back to CALM once liquidations go quiet and
 price settles into a range again.
 
+## How the paper account fills
+
+- Entries and stop exits pay the taker fee and slippage; targets fill at the
+  target price.
+- If a candle opens past a stop (a gap, or candles caught up after the feed
+  was down), the stop fills at that candle's open, not at the stop price.
+- When a stop and a target both fall inside one candle, the stop is assumed
+  to have come first.
+- Liquidation uses Hyperliquid's isolated-margin formula and takes the whole
+  margin on that trade. A stop set past the liquidation price would never
+  fire, so it's pulled in just before liquidation and the change is logged.
+- With `margin_fraction = 1` the margin is sized so the entry fee still fits
+  in the balance.
+
 ## Run it
 
 Needs Python 3.11+.
@@ -69,7 +83,9 @@ Hyperliquid is the default feed and the default exchange numbers:
   watched on some real breakouts.
 - **Connection problems:** the app retries with growing waits (5s up to a
   minute), shows the error on screen, and warns if no new candle has arrived
-  for three minutes. `--check` tests the connection on its own.
+  for three minutes. When the connection comes back it fetches the candles it
+  missed (up to 500), so stops and the strategy still see every minute.
+  `--check` tests the connection on its own.
 
 ## Feeds
 
@@ -78,7 +94,7 @@ Hyperliquid is the default feed and the default exchange numbers:
 | `hyperliquid` | live, public | none (volume spike instead) | Default. Works from the US. |
 | `sim` | synthetic | none unless `--sim-liquidations` | A made-up day for trying it out. Its results mean nothing about real performance: the day was shaped to look like the post. |
 | `binance` | live, public | live, public | The trigger as described. Blocked in the US. Uses Binance's fees and 125x limit. Needs `websocket-client`. |
-| `csv` | your file | if your file has them | Columns: `timestamp, open, high, low, close`, optional `volume, long_liq_usd, short_liq_usd`. |
+| `csv` | your file | if your file has them | Columns: `timestamp, open, high, low, close`, optional `volume, long_liq_usd, short_liq_usd`. 1-minute candles, oldest first. |
 
 ## Settings
 

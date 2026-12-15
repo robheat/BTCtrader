@@ -26,6 +26,28 @@ EXCHANGE_PROFILES = {
 }
 
 
+def liq_price(long: bool, entry: float, leverage: float, maintenance_margin_pct: float) -> float:
+    """Isolated-margin liquidation price.
+
+    Liquidation happens when the position's equity (margin plus unrealized
+    P&L) falls to the maintenance margin on its current value. Solving
+    entry/lev + (p - entry) = mm * p for a long gives the formula below; it is
+    the same as Hyperliquid's documented formula for isolated positions.
+    """
+    mm = maintenance_margin_pct / 100
+    if long:
+        return entry * (1 - 1 / leverage) / (1 - mm)
+    return entry * (1 + 1 / leverage) / (1 + mm)
+
+
+def liq_distance_pct(leverage: float, maintenance_margin_pct: float) -> float:
+    """How far price can move against a fresh position before liquidation, in
+    percent (the nearer of the long and short cases)."""
+    long = 1 - liq_price(True, 1.0, leverage, maintenance_margin_pct)
+    short = liq_price(False, 1.0, leverage, maintenance_margin_pct) - 1
+    return min(long, short) * 100
+
+
 @dataclass
 class Settings:
     # --- account (paper) ---
@@ -89,6 +111,24 @@ class Settings:
             raise ValueError("margin_fraction must be in (0, 1]")
         if self.range_lookback < 10:
             raise ValueError("range_lookback must be at least 10 candles")
+        if self.starting_balance <= 0:
+            raise ValueError("starting_balance must be above 0")
+        if self.taker_fee_pct < 0 or self.slippage_pct < 0:
+            raise ValueError("taker_fee_pct and slippage_pct can't be negative")
+        if not 0 <= self.maintenance_margin_pct < 100 / self.leverage:
+            raise ValueError(
+                f"maintenance_margin_pct must be below {100 / self.leverage:.2f} at "
+                f"{self.leverage:g}x, or positions are liquidated as soon as they open"
+            )
+        if self.round_level_step <= 0:
+            raise ValueError("round_level_step must be above 0")
+        if not 0 < self.calm_entry_zone <= 0.5:
+            raise ValueError("calm_entry_zone must be in (0, 0.5]")
+        if self.min_range_pct >= self.max_range_pct:
+            raise ValueError("min_range_pct must be below max_range_pct")
+        for name in ("liq_window", "exhaust_bars", "calm_cooldown_bars"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1")
         warnings = []
         if self.leverage > LEVERAGE_WARN_ABOVE:
             move = 100 / self.leverage
@@ -96,12 +136,16 @@ class Settings:
                 f"Leverage {self.leverage:g}x: a {move:.2f}% move against a position "
                 "wipes its margin. Keep it low until the bot has a track record."
             )
-        for name in ("calm_stop_buffer_pct", "hunt_stop_pct"):
-            stop = getattr(self, name)
-            if stop >= (100 / self.leverage) - self.maintenance_margin_pct:
+        liq_dist = liq_distance_pct(self.leverage, self.maintenance_margin_pct)
+        # A calm stop sits below the range low, and entries can be up to
+        # calm_entry_zone of the widest allowed range above it.
+        worst_calm = self.calm_entry_zone * self.max_range_pct + self.calm_stop_buffer_pct
+        for name, stop in (("calm stop (worst case)", worst_calm), ("hunt_stop_pct", self.hunt_stop_pct)):
+            if stop >= liq_dist:
                 warnings.append(
-                    f"{name}={stop}% is at or past the liquidation distance at "
-                    f"{self.leverage:g}x, so positions would be liquidated before the stop."
+                    f"{name} {stop:.2f}% is at or past the liquidation distance "
+                    f"({liq_dist:.2f}%) at {self.leverage:g}x. Such stops get pulled in "
+                    "just before liquidation, so they will be tighter than set."
                 )
         return warnings
 
@@ -121,8 +165,20 @@ def load_settings(path: str | Path | None = None, exchange: str | None = None,
             if unknown:
                 raise ValueError(f"Unknown settings in {p}: {', '.join(sorted(unknown))}")
             for k, v in data.items():
-                setattr(s, k, type(getattr(s, k))(v))
+                setattr(s, k, _coerce(k, getattr(s, k), v))
     for k, v in overrides.items():
         if v is not None:
-            setattr(s, k, type(getattr(s, k))(v))
+            setattr(s, k, _coerce(k, getattr(s, k), v))
     return s
+
+
+def _coerce(name: str, default, value):
+    """Convert a config value to the setting's type, refusing silent changes
+    like 2.5 -> 2 for a whole-number setting or true -> 1.0."""
+    kind = type(default)
+    if isinstance(value, bool) or (kind is int and isinstance(value, float) and not value.is_integer()):
+        raise ValueError(f"{name} must be a {'whole number' if kind is int else kind.__name__}, got {value!r}")
+    try:
+        return kind(value)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{name} must be a {kind.__name__}, got {value!r}") from e

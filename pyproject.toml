@@ -1,6 +1,6 @@
 [project]
 name = "btctrader"
-version = "0.1.0"
+version = "0.1.1"
 description = "Bitcoin-only calm/hunt trading terminal on Hyperliquid data. Paper trading only."
 requires-python = ">=3.11"
 dependencies = ["requests>=2.31"]

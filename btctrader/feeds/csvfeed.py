@@ -46,18 +46,35 @@ class CsvFeed(Feed):
         self.has_liquidations = {"long_liq_usd", "short_liq_usd"} <= cols
 
     def candles(self) -> Iterator[Candle]:
+        last_ts = None
         with self.path.open(newline="") as f:
-            for row in csv.DictReader(f):
-                row = {k.strip().lower(): v for k, v in row.items()}
-                c = Candle(
-                    ts=_parse_ts(row["timestamp"]),
-                    open=float(row["open"]),
-                    high=float(row["high"]),
-                    low=float(row["low"]),
-                    close=float(row["close"]),
-                    volume=float(row.get("volume") or 0),
-                    long_liq_usd=float(row.get("long_liq_usd") or 0),
-                    short_liq_usd=float(row.get("short_liq_usd") or 0),
-                )
+            reader = csv.DictReader(f)
+            for row in reader:
+                line = reader.line_num
+                row = {(k or "").strip().lower(): v for k, v in row.items()}
+                try:
+                    c = self._row(row)
+                except (KeyError, TypeError, ValueError) as e:
+                    raise ValueError(f"{self.path}, line {line}: can't read this row ({e})") from e
+                if c.high < c.low:
+                    raise ValueError(f"{self.path}, line {line}: high is below low")
+                if last_ts is not None and c.ts <= last_ts:
+                    raise ValueError(
+                        f"{self.path}, line {line}: timestamps must go forward, oldest candle first"
+                    )
+                last_ts = c.ts
                 self.last_price = c.close
                 yield c
+
+    @staticmethod
+    def _row(row: dict) -> Candle:
+        return Candle(
+            ts=_parse_ts(row["timestamp"]),
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+            volume=float(row.get("volume") or 0),
+            long_liq_usd=float(row.get("long_liq_usd") or 0),
+            short_liq_usd=float(row.get("short_liq_usd") or 0),
+        )

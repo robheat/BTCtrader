@@ -1,3 +1,5 @@
+import pytest
+
 from btctrader.broker import PaperBroker
 from btctrader.config import Settings
 from btctrader.models import Mode, Side
@@ -115,3 +117,35 @@ def test_open_interest_check_when_enabled():
     i = warm(st)
     st.on_candle(candle(i, 48_400, **brk))
     assert st.mode is Mode.HUNT
+
+
+def test_calm_position_on_the_right_side_becomes_a_hunt_trade():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 47_830, high=47_850, low=47_815))  # calm long near range low
+    i += 1
+    assert b.position.mode is Mode.CALM and b.position.take_profit is not None
+    # A breakout up with shorts liquidated, but on a candle that never reached
+    # the scalp target (so the calm trade is still open).
+    pos = b.position
+    pos.take_profit = 49_000
+    st.on_candle(candle(i, 48_200, open_=48_050, high=48_210, low=48_040, short_liq=10_000_000))
+    assert st.mode is Mode.HUNT and st.hunt_dir is Side.LONG
+    assert b.position is pos and pos.mode is Mode.HUNT
+    assert pos.take_profit is None and pos.trail_pct == s.hunt_trail_pct
+    assert pos.stop == pytest.approx(48_200 * (1 - s.hunt_stop_pct / 100))
+
+
+def test_flip_on_a_fresh_trigger_uses_a_sensible_stop():
+    s, b, st = setup()
+    i = warm(st)
+    st.on_candle(candle(i, 47_600, open_=47_900, high=47_910, low=47_590, long_liq=10_000_000))
+    i += 1
+    # The drop bottoms far below, then a sharp squeeze breaks back up with
+    # shorts liquidated before the move has time to look exhausted.
+    for p in (47_400, 46_800):
+        st.on_candle(candle(i, p, long_liq=5_000_000)); i += 1
+    st.on_candle(candle(i, 47_550, open_=46_820, high=47_560, low=46_810, short_liq=40_000_000))
+    assert st.hunt_dir is Side.LONG and b.position.side is Side.LONG
+    # The old bottom (46,795) is 1.6% away; the usual hunt stop is tighter.
+    assert b.position.stop == pytest.approx(47_550 * (1 - s.hunt_stop_pct / 100))
