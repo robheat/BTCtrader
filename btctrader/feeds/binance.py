@@ -90,7 +90,7 @@ class BinanceFeed(PollingFeed):
         r.raise_for_status()
         return float(r.json()["price"])
 
-    def attach_liquidations(self, c: Candle) -> Candle:
+    def attach_liquidations(self, c: Candle, latest: bool = True) -> Candle:
         with self._lock:
             long_usd, short_usd = self._liq.pop(c.ts, (0.0, 0.0))
             for old in [k for k in self._liq if k < c.ts]:

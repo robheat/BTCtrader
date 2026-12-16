@@ -81,13 +81,24 @@ def main(argv: list[str] | None = None) -> int:
     for w in warnings:
         print(f"WARNING: {w}", file=sys.stderr)
 
-    feed = make_feed(args.feed, path=args.csv, seed=args.seed, poll_seconds=args.poll,
-                     sim_liquidations=args.sim_liquidations)
+    try:
+        feed = make_feed(args.feed, path=args.csv, seed=args.seed, poll_seconds=args.poll,
+                         sim_liquidations=args.sim_liquidations)
+    except (OSError, ValueError) as e:
+        print(f"Can't open the {args.feed} feed: {e}", file=sys.stderr)
+        return 2
     if args.check:
         return check(feed)
     if args.feed == "sim":
         print("Synthetic demo day (made-up prices shaped like the post). Not real performance.\n")
-    run(feed, settings, watch=args.watch, quiet=args.quiet, journal=not args.no_journal, delay=args.delay)
+    try:
+        run(feed, settings, watch=args.watch, quiet=args.quiet, journal=not args.no_journal,
+            delay=args.delay)
+    except ValueError as e:
+        if args.feed != "csv":
+            raise
+        print(f"Bad CSV: {e}", file=sys.stderr)
+        return 2
     return 0
 
 

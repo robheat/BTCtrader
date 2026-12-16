@@ -202,19 +202,32 @@ class CalmHuntStrategy:
         self.broker._log(c.ts, f"CALM -> HUNT: {self.last_trigger}")
         self._enter_with_move(side, c, "hunt: trade with the break")
 
+    def _hunt_stop(self, side: Side, price: float) -> float:
+        return price * (1 - side.sign * self.s.hunt_stop_pct / 100)
+
     def _enter_with_move(self, side: Side, c: Candle, reason: str) -> None:
         pos = self.broker.position
         if pos is not None:
             if pos.side is side:
+                if pos.mode is Mode.CALM:
+                    # Already in on the right side from a calm scalp: let it run
+                    # as a hunt trade (no small target, trailing stop) instead
+                    # of cashing out at the scalp target.
+                    pos.mode = Mode.HUNT
+                    pos.take_profit = None
+                    pos.trail_pct = self.s.hunt_trail_pct
+                    hunt = self._hunt_stop(side, c.close)
+                    pos.stop = max(pos.stop, hunt) if side is Side.LONG else min(pos.stop, hunt)
+                    self.broker._log(c.ts, f"Calm {side.value} kept as a hunt trade, stop {pos.stop:,.1f}")
                 return
             self.broker.close(c.close, c.ts, "mode switch")
-        stop = c.close * (1 - side.sign * self.s.hunt_stop_pct / 100)
+        stop = self._hunt_stop(side, c.close)
         self.broker.open(
             side, c.close, c.ts, stop=stop, mode=Mode.HUNT, reason=reason,
             trail_pct=self.s.hunt_trail_pct,
         )
 
-    def _flip(self, c: Candle, why: str) -> None:
+    def _flip(self, c: Candle, why: str, *, on_trigger: bool = False) -> None:
         old_dir, old_extreme = self.hunt_dir, self.extreme
         new_dir = old_dir.opposite
         if self.broker.position is not None:
@@ -226,6 +239,11 @@ class CalmHuntStrategy:
         buf = self.s.flip_stop_buffer_pct / 100
         # The stop goes just past the extreme the move just made.
         stop = old_extreme * (1 - buf) if new_dir is Side.LONG else old_extreme * (1 + buf)
+        if on_trigger:
+            # A fresh break the other way can come long after the old extreme,
+            # which may be far off. Use the usual hunt stop if it's tighter.
+            hunt = self._hunt_stop(new_dir, c.close)
+            stop = max(stop, hunt) if new_dir is Side.LONG else min(stop, hunt)
         self.broker._log(c.ts, f"FLIP {old_dir.value} -> {new_dir.value}: {why}")
         self.broker.open(
             new_dir, c.close, c.ts, stop=stop, mode=Mode.HUNT,
@@ -246,7 +264,7 @@ class CalmHuntStrategy:
 
         # A fresh trigger the other way (e.g. a short squeeze) flips at once.
         if trigger is not None and trigger is not d:
-            self._flip(c, self.last_trigger)
+            self._flip(c, self.last_trigger, on_trigger=True)
             return
 
         # Has the move run out? No new extreme for a while and a real pullback.

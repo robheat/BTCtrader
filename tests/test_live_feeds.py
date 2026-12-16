@@ -64,13 +64,27 @@ def test_hyperliquid_price_open_interest_and_max_leverage(monkeypatch):
 
 def test_hyperliquid_open_interest_change_per_candle(monkeypatch):
     f = hl_feed(monkeypatch, lambda b: FakeResp(meta()))
-    c = Candle(ts=0, open=1, high=1, low=1, close=1, volume=5)
+    def c(minute):
+        return Candle(ts=minute * 60_000, open=1, high=1, low=1, close=1, volume=5)
     f.open_interest = 10_000
-    assert f.attach_liquidations(c).oi_change_pct is None  # nothing to compare yet
+    assert f.attach_liquidations(c(0)).oi_change_pct is None  # nothing to compare yet
     f.open_interest = 9_950
-    got = f.attach_liquidations(c)
+    got = f.attach_liquidations(c(1))
     assert got.oi_change_pct == pytest.approx(-0.5)
     assert got.volume == 5 and got.long_liq_usd == 0
+    # After an outage several candles arrive at once: one OI reading can't be
+    # split across them, so the earlier ones and the gap get no OI change.
+    f.open_interest = 9_000
+    assert f.attach_liquidations(c(2), latest=False).oi_change_pct is None
+    assert f.attach_liquidations(c(5)).oi_change_pct is None  # 4 minutes since the last reading
+    f.open_interest = 8_910
+    assert f.attach_liquidations(c(6)).oi_change_pct == pytest.approx(-1.0)
+
+
+def test_hyperliquid_bad_candle_rows(monkeypatch):
+    f = hl_feed(monkeypatch, lambda b: FakeResp([{"t": 1}]))
+    with pytest.raises(FeedUnavailable, match="unexpected candle data"):
+        f.fetch_closed(5)
 
 
 @pytest.mark.parametrize("reply, text", [
@@ -180,3 +194,27 @@ def test_cli_defaults_to_hyperliquid_and_check(monkeypatch, capsys):
 def test_cli_rejects_leverage_over_hyperliquid_limit(capsys):
     assert cli.main(["--leverage", "50", "--config", "nope.toml"]) == 2
     assert "40" in capsys.readouterr().err
+
+
+def test_polling_loop_catches_up_after_an_outage(monkeypatch):
+    clock = {"now": 3 * 60}
+    asked = []
+    monkeypatch.setattr(live.time, "sleep", lambda s: None)
+    monkeypatch.setattr(live.time, "time", lambda: clock["now"])
+
+    class Gap(Fake):
+        def fetch_closed(self, limit):
+            asked.append(limit)
+            self.n += 1
+            if self.n == 1:  # warm-up
+                return [Candle(ts=v * 60_000, open=1, high=1, low=1, close=float(v)) for v in (1, 2)]
+            if self.n == 2:  # the feed goes down for half an hour
+                clock["now"] = 30 * 60
+                raise FeedUnavailable("down")
+            return [Candle(ts=v * 60_000, open=1, high=1, low=1, close=float(v))
+                    for v in range(max(1, 30 - limit), 30)]
+
+    got = drain(Gap([]), 30)
+    closes = [c.close for c in got if c is not None]
+    assert closes[:5] == [1.0, 2.0, 3.0, 4.0, 5.0]  # nothing skipped
+    assert max(asked) >= 27

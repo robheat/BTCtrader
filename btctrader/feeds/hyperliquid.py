@@ -38,6 +38,7 @@ class HyperliquidFeed(PollingFeed):
         self.open_interest: float | None = None  # BTC
         self.max_leverage: float | None = None
         self._oi_at_last_candle: float | None = None
+        self._oi_candle_ts: int | None = None  # candle that reading was taken for
 
     def _post(self, body: dict):
         try:
@@ -68,14 +69,18 @@ class HyperliquidFeed(PollingFeed):
         )
         if not isinstance(rows, list):
             raise FeedUnavailable(f"unexpected candle reply from Hyperliquid: {str(rows)[:120]}")
-        out = [
-            Candle(
-                ts=int(k["t"]), open=float(k["o"]), high=float(k["h"]), low=float(k["l"]),
-                close=float(k["c"]), volume=float(k["v"]),
-            )
-            for k in rows
-            if int(k["T"]) < now  # closed candles only
-        ]
+        try:
+            out = [
+                Candle(
+                    ts=int(k["t"]), open=float(k["o"]), high=float(k["h"]), low=float(k["l"]),
+                    close=float(k["c"]), volume=float(k["v"]),
+                )
+                for k in rows
+                if int(k["T"]) < now  # closed candles only
+            ]
+        except (KeyError, TypeError, ValueError) as e:
+            raise FeedUnavailable(f"unexpected candle data from Hyperliquid ({e!r})") from e
+        out.sort(key=lambda c: c.ts)
         return out[-limit:]
 
     def fetch_price(self) -> float | None:
@@ -91,12 +96,22 @@ class HyperliquidFeed(PollingFeed):
         except (KeyError, IndexError, TypeError, ValueError, StopIteration) as e:
             raise FeedUnavailable("couldn't find BTC in Hyperliquid's market data") from e
 
-    def attach_liquidations(self, c: Candle) -> Candle:
-        """Hyperliquid has no liquidation data; attach the open-interest change."""
+    def attach_liquidations(self, c: Candle, latest: bool = True) -> Candle:
+        """Hyperliquid has no liquidation data; attach the open-interest change.
+
+        Open interest is read once per poll, so the change only belongs to a
+        candle when it is the newest one and the reading before it was taken
+        for the candle just before. Otherwise (startup, catching up after an
+        outage) the change is unknown and left as None.
+        """
+        if not latest:
+            return c
         change = None
-        if self.open_interest and self._oi_at_last_candle:
+        prev_ok = self._oi_candle_ts is not None and c.ts - self._oi_candle_ts == 60_000
+        if self.open_interest and self._oi_at_last_candle and prev_ok:
             change = (self.open_interest - self._oi_at_last_candle) / self._oi_at_last_candle * 100
         self._oi_at_last_candle = self.open_interest
+        self._oi_candle_ts = c.ts
         return Candle(c.ts, c.open, c.high, c.low, c.close, c.volume, oi_change_pct=change)
 
     def status(self) -> str:

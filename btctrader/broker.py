@@ -6,7 +6,7 @@ exchange. Going live would be a separate, explicit piece of work.
 
 from __future__ import annotations
 
-from .config import Settings
+from .config import Settings, liq_price
 from .models import Candle, Event, Mode, Position, Side, Stats, Trade
 
 
@@ -17,12 +17,15 @@ class PaperBroker:
         self.position: Position | None = None
         self.stats = Stats()
         self.events: list[Event] = []
+        self._broke_logged = False
 
     # ---- account ----
     def equity(self, price: float | None = None) -> float:
         if self.position is None or price is None:
             return self.balance
-        return self.balance + self.position.margin + self.position.unrealized(price)
+        pos = self.position
+        # Isolated margin: an open position can't be worth less than nothing.
+        return self.balance + pos.margin + max(pos.unrealized(price), -pos.margin)
 
     @property
     def is_flat(self) -> bool:
@@ -35,10 +38,7 @@ class PaperBroker:
         return price * (1 + slip) if buying else price * (1 - slip)
 
     def liq_price(self, side: Side, entry: float, leverage: float) -> float:
-        mm = self.s.maintenance_margin_pct / 100
-        if side is Side.LONG:
-            return entry * (1 - 1 / leverage + mm)
-        return entry * (1 + 1 / leverage - mm)
+        return liq_price(side is Side.LONG, entry, leverage, self.s.maintenance_margin_pct)
 
     # ---- orders ----
     def open(
@@ -55,7 +55,9 @@ class PaperBroker:
         if self.position is not None:
             raise RuntimeError("already in a position")
         if self.balance <= 1.0:
-            self._log(ts, "Balance too low to trade. Bot stopped opening positions.")
+            if not self._broke_logged:
+                self._broke_logged = True
+                self._log(ts, "Balance too low to trade. Bot stopped opening positions.")
             return None
         fill = self._fill(side, price, opening=True)
         # Every entry needs a stop on the right side of price.
@@ -63,9 +65,21 @@ class PaperBroker:
             self._log(ts, f"Skipped {side.value}: stop {stop:,.1f} is on the wrong side of {fill:,.1f}")
             return None
         lev = self.s.leverage
-        margin = self.balance * self.s.margin_fraction
+        fee_rate = self.s.taker_fee_pct / 100
+        # The entry fee comes out of the balance too, so with margin_fraction
+        # near 1 shrink the margin until margin + fee fits.
+        margin = min(self.balance * self.s.margin_fraction, self.balance / (1 + lev * fee_rate))
         qty = margin * lev / fill
-        fee = qty * fill * self.s.taker_fee_pct / 100
+        fee = qty * fill * fee_rate
+        liq = self.liq_price(side, fill, lev)
+        # A stop at or past the liquidation price would never fire: the position
+        # is liquidated first. Pull it inside, 10% of the way from liquidation
+        # back toward the entry.
+        if (side is Side.LONG and stop <= liq) or (side is Side.SHORT and stop >= liq):
+            new_stop = liq + (fill - liq) * 0.1
+            self._log(ts, f"Stop {stop:,.1f} is past liquidation ({liq:,.1f}) at {lev:g}x; "
+                          f"moved it to {new_stop:,.1f}")
+            stop = new_stop
         self.balance -= margin + fee
         pos = Position(
             side=side,
@@ -75,7 +89,7 @@ class PaperBroker:
             leverage=lev,
             stop=stop,
             take_profit=take_profit,
-            liq_price=self.liq_price(side, fill, lev),
+            liq_price=liq,
             opened_ts=ts,
             mode=mode,
             reason=reason,
@@ -144,7 +158,12 @@ class PaperBroker:
         stop_before_liq = (pos.stop > pos.liq_price) if long else (pos.stop < pos.liq_price)
 
         if stop_hit and stop_before_liq:
-            return self.close(pos.stop, c.ts, "stop")
+            # A candle that opens past the stop (a gap, or candles missed while
+            # the feed was down) fills at the open, not at the stop.
+            gapped = c.open <= pos.stop if long else c.open >= pos.stop
+            gapped_past_liq = c.open <= pos.liq_price if long else c.open >= pos.liq_price
+            if not gapped_past_liq:
+                return self.close(c.open if gapped else pos.stop, c.ts, "stop")
         if liq_hit:
             return self.close(pos.liq_price, c.ts, "LIQUIDATED", slipped=False)
         if pos.take_profit is not None:

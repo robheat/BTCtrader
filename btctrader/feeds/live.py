@@ -10,6 +10,7 @@ from .base import Feed
 
 MAX_BACKOFF_SECONDS = 60
 STALE_AFTER_SECONDS = 180  # warn if no new candle for this long
+MAX_CATCH_UP = 500  # most candles fetched at once after an outage
 
 
 class FeedUnavailable(Exception):
@@ -38,7 +39,9 @@ class PollingFeed(Feed):
     def fetch_price(self) -> float | None:
         raise NotImplementedError
 
-    def attach_liquidations(self, c: Candle) -> Candle:
+    def attach_liquidations(self, c: Candle, latest: bool = True) -> Candle:
+        """Add extra data to a freshly closed candle. latest is False for all
+        but the newest candle when several arrive at once (after an outage)."""
         return c
 
     def startup_hint(self) -> str:
@@ -67,9 +70,13 @@ class PollingFeed(Feed):
             # Back off after errors: 5s, 10s, 20s ... up to a minute.
             wait = min(self.poll_seconds * (2 ** failures), MAX_BACKOFF_SECONDS)
             time.sleep(wait)
+            # Normally only the last few candles are new, but after an outage
+            # fetch enough to cover the gap so no candle is skipped.
+            missed = int((time.time() * 1000 - last_ts) // 60_000)
+            limit = min(max(5, missed + 2), MAX_CATCH_UP)
             try:
                 price = self.fetch_price()
-                fresh = [c for c in self.fetch_closed(5) if c.ts > last_ts]
+                fresh = [c for c in self.fetch_closed(limit) if c.ts > last_ts]
             except Exception as e:  # network blips shouldn't kill the run
                 failures += 1
                 self.error = f"{e} (retrying, attempt {failures})"
@@ -78,9 +85,9 @@ class PollingFeed(Feed):
             failures = 0
             if price:
                 self.last_price = price
-            for c in fresh:
+            for n, c in enumerate(fresh):
                 last_ts = c.ts
-                yield self.attach_liquidations(c)
+                yield self.attach_liquidations(c, latest=n == len(fresh) - 1)
             age = time.time() - (last_ts / 1000 + 60)
             self.error = (
                 f"no new candle for {age / 60:.0f} minutes" if age > STALE_AFTER_SECONDS else ""
